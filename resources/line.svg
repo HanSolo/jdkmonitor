@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="line" x1="210" y1="0" x2="800" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22B8CF"/>
+      <stop offset="1" stop-color="#5CF2B0"/>
+    </linearGradient>
+  </defs>
+  <!-- GC sawtooth: heap climbs, drops after a collection, climbs again -->
+  <path d="M210 740 L410 440 L416 650 L600 390 L606 600 L800 320"
+        fill="none" stroke="url(#line)" stroke-width="56"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

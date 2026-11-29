@@ -1,17 +1,22 @@
-//
-//  jdkmonitorApp.swift
-//  jdkmonitor
-//
-//  Created by Gerrit Grunwald on 29.11.26.
-//
-
 import SwiftUI
 
 @main
-struct jdkmonitorApp: App {
+struct JDKMonitorApp: App {
+    @State private var monitor = JVMMonitor()
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        MenuBarExtra("JDK Monitor", systemImage: "cup.and.heat.waves") {
+            JVMListView()
+                .environment(monitor)
         }
+        .menuBarExtraStyle(.window)
+
+        WindowGroup("Output", for: DumpDocument.self) { $document in
+            if let document {
+                DumpView(document: document)
+            }
+        }
+
+        Settings { SettingsView() }
     }
 }

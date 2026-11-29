@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#14456B"/>
+      <stop offset="1" stop-color="#061629"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- faint chart grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="4">
+    <line x1="140" y1="290" x2="884" y2="290"/>
+    <line x1="140" y1="440" x2="884" y2="440"/>
+    <line x1="140" y1="590" x2="884" y2="590"/>
+    <line x1="140" y1="740" x2="884" y2="740"/>
+  </g>
+</svg>
