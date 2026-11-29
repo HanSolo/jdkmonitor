@@ -60,3 +60,15 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+/JDKMonitor.app/Contents/CodeResources
+/Installer.pkg
+/JDKMonitor.app/Contents/_CodeSignature/CodeResources
+/JDKMonitor.app/Contents/Info.plist
+/JDKMonitor.app/Contents/MacOS/jdkmonitor
+/JDKMonitor.app/Contents/PkgInfo
+/JDKMonitor.app/Contents/Resources/AppIcon.icns
+/JDKMonitor.app/Contents/Resources/Assets.car
+/JDKMonitor.dmg
+/JDKMonitor.pkg
+/JDKMonitor.pkg.sha256
+/JDKMonitor.zip
