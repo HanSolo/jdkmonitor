@@ -4,6 +4,10 @@ import Charts
 struct JVMListView: View {
     @Environment(JVMMonitor.self) private var monitor
 
+    private static let estimatedRowHeight : CGFloat = 180
+    private static let maxListHeight      : CGFloat = 450
+
+    
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let error = monitor.error {
@@ -52,10 +56,18 @@ struct JVMListView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 100)
             } else {
-                ForEach(monitor.jvms) { jvm in
-                    JVMRow(jvm: jvm)
-                    Divider()
+                List {
+                    ForEach(monitor.jvms) { jvm in
+                        JVMRow(jvm: jvm)
+                            .padding(.vertical, 6)
+                    }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                // A List has no intrinsic height, so give it one: grow with the
+                // number of JVMs, then scroll once the cap is reached.
+                .frame(height: min(CGFloat(monitor.jvms.count) * Self.estimatedRowHeight,
+                                   Self.maxListHeight))
             }
             SettingsLink { Text("Settings…") }
                 .buttonStyle(.plain)

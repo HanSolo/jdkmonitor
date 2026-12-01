@@ -165,7 +165,7 @@ nonisolated struct JDKTools: Sendable {
     /// Uses the system default JDK. Replace with your own JDK finder
     /// and prefer the *newest* installed JDK (newer jcmd can attach to older JVMs).
     static func locateLocalHome() async -> URL? {
-        guard let result = try? await Command.run(URL(filePath: "/usr/libexec/java_home"), []),
+        guard let result = try? await Command.run(URL(filePath: "/usr/libexec/java_home"), [], timeout: 10),
               result.status == 0 else { return nil }
         let path = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return path.isEmpty ? nil : URL(filePath: path)
@@ -173,14 +173,18 @@ nonisolated struct JDKTools: Sendable {
 
     /// Local: <jdk>/bin/<tool> <args>. Docker: docker exec <container> <tool> <args>.
     /// Inside containers the tool is looked up on the image's PATH.
-    func run(_ tool: String, _ args: [String], at location: JVMLocation, longRunning: Bool = false) async throws -> CommandResult {
+    /// Without `longRunning` every call is killed after `timeout` seconds, so a JVM that
+    /// cannot be attached to (suspended in a debugger, stuck at a safepoint) cannot hang the app.
+    func run(_ tool: String, _ args: [String], at location: JVMLocation,
+             longRunning: Bool = false, timeout: TimeInterval = 20) async throws -> CommandResult {
+        let limit: TimeInterval? = longRunning ? nil : timeout
         switch location {
         case .local:
             guard let home else { throw JVMBarError.noJDK }
-            return try await Command.run(home.appending(path: "bin/\(tool)"), args)
+            return try await Command.run(home.appending(path: "bin/\(tool)"), args, timeout: limit)
         case .docker(let containerID, _):
             guard let docker else { throw JVMBarError.failed("Docker CLI not found.") }
-            return try await Command.run(docker, ["exec", containerID, tool] + args, timeout: longRunning ? nil : 20)
+            return try await Command.run(docker, ["exec", containerID, tool] + args, timeout: limit)
         }
     }
 
@@ -198,13 +202,13 @@ nonisolated struct JDKTools: Sendable {
     }
 
     func listLocalJVMs() async throws -> [JVMInfo] {
-        let result = try await run("jcmd", ["-l"], at: .local)
+        let result = try await run("jcmd", ["-l"], at: .local, timeout: 10)
         return Self.parseJcmdList(result.stdout, location: .local)
     }
 
     /// `jstat -gc <pid>` -> header line + value line (values in KB).
     func heapSample(_ jvm: JVMInfo) async throws -> HeapSample {
-        let result = try await run("jstat", ["-gc", String(jvm.pid)], at: jvm.location)
+        let result = try await run("jstat", ["-gc", String(jvm.pid)], at: jvm.location, timeout: 5)
         let lines = result.stdout.split(separator: "\n").map(String.init)
         guard lines.count >= 2 else { throw JVMBarError.parse(result.stdout + result.stderr) }
 
@@ -220,7 +224,7 @@ nonisolated struct JDKTools: Sendable {
     }
 
     /// Generic diagnostic command, e.g. ["Thread.print"] or ["GC.heap_dump", path].
-    /// `longRunning` disables the timeout used for Docker calls (heap dumps, histograms).
+    /// `longRunning` disables the timeout (heap dumps, histograms).
     func jcmd(_ jvm: JVMInfo, _ command: [String], longRunning: Bool = false) async throws -> String {
         let result = try await run("jcmd", [String(jvm.pid)] + command, at: jvm.location, longRunning: longRunning)
         guard result.status == 0 else {

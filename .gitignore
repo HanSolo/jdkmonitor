@@ -72,3 +72,4 @@ fastlane/test_output
 /JDKMonitor.pkg
 /JDKMonitor.pkg.sha256
 /JDKMonitor.zip
+.DS_Store

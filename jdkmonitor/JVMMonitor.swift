@@ -43,6 +43,7 @@ final class JVMMonitor {
     private var containersWithoutJDK: Set<String> = []
     private var dockerTick = 0
     private var dockerStatsRunning = false
+    private var dockerDiscoveryRunning = false
 
     private var loop: Task<Void, Never>?
     private var detailsFailed: Set<String> = []
@@ -102,9 +103,15 @@ final class JVMMonitor {
             if tools.home != nil {
                 do { found = try await tools.listLocalJVMs() } catch { localError = error }
             }
-            await updateDockerDiscovery(tools)
+            updateDockerDiscovery(tools)
             found += dockerJVMs
             if let localError, tools.docker == nil { throw localError }
+
+            // Show the list right away; heap samples and details can take a while
+            // (or time out for a JVM that cannot be attached to) and fill in afterwards.
+            jvms = found
+            error = nil
+            hasLoaded = true
 
             // Heap samples (every refresh).
             var samples: [String: HeapSample] = [:]
@@ -163,23 +170,29 @@ final class JVMMonitor {
 
     // MARK: - Docker
 
-    /// Container discovery costs one `docker exec` per container, so it runs every ~10 s.
-    private func updateDockerDiscovery(_ tools: JDKTools) async {
+    /// Container discovery costs one `docker exec` per container, so it runs every ~10 s,
+    /// in the background: a slow or unreachable Docker daemon must not delay the refresh.
+    private func updateDockerDiscovery(_ tools: JDKTools) {
         guard tools.docker != nil else {
             dockerJVMs = []
             dockerNote = nil
             return
         }
         dockerTick += 1
-        guard dockerTick % 5 == 1 else { return }
+        guard dockerTick % 5 == 1, !dockerDiscoveryRunning else { return }
 
-        let result = await tools.discoverDocker(skipping: containersWithoutJDK)
-        dockerNote = result.daemonError
-        if result.daemonError == nil {
-            dockerJVMs = result.jvms
-            containersWithoutJDK = containersWithoutJDK.union(result.withoutJDK).intersection(result.containerIDs)
-        } else {
-            dockerJVMs = []
+        dockerDiscoveryRunning = true
+        let skipping = containersWithoutJDK
+        Task {
+            let result = await tools.discoverDocker(skipping: skipping)
+            dockerNote = result.daemonError
+            if result.daemonError == nil {
+                dockerJVMs = result.jvms
+                containersWithoutJDK = containersWithoutJDK.union(result.withoutJDK).intersection(result.containerIDs)
+            } else {
+                dockerJVMs = []
+            }
+            dockerDiscoveryRunning = false
         }
     }
 
