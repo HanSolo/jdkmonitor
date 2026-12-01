@@ -46,6 +46,12 @@ nonisolated enum Command {
                     if running.isRunning {
                         flag.fired = true
                         running.terminate()
+                        // A process that ignores SIGTERM would keep the pipe reads (and the app) blocked.
+                        let pid = running.processIdentifier
+                        let killer = DispatchWorkItem {
+                            if running.isRunning { kill(pid, SIGKILL) }
+                        }
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: killer)
                     }
                 }
                 DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: item)

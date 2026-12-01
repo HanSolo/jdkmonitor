@@ -46,6 +46,7 @@ final class JVMMonitor {
     private var dockerDiscoveryRunning = false
 
     private var loop: Task<Void, Never>?
+    private var sampleLoop: Task<Void, Never>?
     private var detailsFailed: Set<String> = []
     private var lastProcess: [String: (cpuNanos: UInt64, date: Date)] = [:]
     private var tick = 0
@@ -56,10 +57,19 @@ final class JVMMonitor {
     private let alertWindow = 15
 
     init() {
+        // Two independent loops: scanning decides WHICH JVMs exist, sampling collects heap
+        // data and details. A JVM that answers slowly (or not at all) can therefore delay
+        // its own charts, but never keep a closed JVM in the list.
         loop = Task { [weak self] in
             if self?.alertsEnabled == true { await Alerts.requestAuthorization() }
             while !Task.isCancelled {
-                await self?.refresh()
+                await self?.scan()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        sampleLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.sample()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -94,7 +104,9 @@ final class JVMMonitor {
         return JDKTools(home: localHome, docker: docker)
     }
 
-    func refresh() async {
+    /// Finds the running JVMs (local `jcmd -l` plus the cached Docker result) and
+    /// forgets everything about JVMs that are gone. Only quick calls, all with timeouts.
+    private func scan() async {
         do {
             let tools = try await resolveTools()
 
@@ -107,48 +119,9 @@ final class JVMMonitor {
             found += dockerJVMs
             if let localError, tools.docker == nil { throw localError }
 
-            // Show the list right away; heap samples and details can take a while
-            // (or time out for a JVM that cannot be attached to) and fill in afterwards.
             jvms = found
             error = nil
-            hasLoaded = true
 
-            // Heap samples (every refresh).
-            var samples: [String: HeapSample] = [:]
-            await withTaskGroup(of: (String, HeapSample?).self) { group in
-                for jvm in found {
-                    group.addTask { (jvm.id, try? await tools.heapSample(jvm)) }
-                }
-                for await (id, sample) in group {
-                    if let sample { samples[id] = sample }
-                }
-            }
-
-            // Static details (once per JVM).
-            let missing = found.filter { details[$0.id] == nil && !detailsFailed.contains($0.id) }
-            var fetched: [String: JVMDetails] = [:]
-            var failed: [String] = []
-            if !missing.isEmpty {
-                await withTaskGroup(of: (String, JVMDetails?).self) { group in
-                    for jvm in missing {
-                        group.addTask { (jvm.id, try? await tools.details(jvm)) }
-                    }
-                    for await (id, result) in group {
-                        if let result { fetched[id] = result } else { failed.append(id) }
-                    }
-                }
-            }
-
-            jvms = found
-            for (id, sample) in samples {
-                history[id, default: []].append(sample)
-                if history[id]!.count > maxSamples { history[id]!.removeFirst() }
-            }
-            for (id, detail) in fetched { details[id] = detail }
-            detailsFailed.formUnion(failed)
-            recordProcessStats(for: found.filter { !$0.isDocker })
-
-            // Forget everything about JVMs that are gone.
             let alive = Set(found.map(\.id))
             history = history.filter { alive.contains($0.key) }
             processHistory = processHistory.filter { alive.contains($0.key) }
@@ -157,15 +130,57 @@ final class JVMMonitor {
             gcLogs = gcLogs.filter { alive.contains($0.key) }
             lastProcess = lastProcess.filter { alive.contains($0.key) }
             activeAlerts = activeAlerts.filter { alive.contains($0.key) }
-
-            evaluateAlerts(for: found)
-            scheduleDeadlockCheck(for: found, tools: tools)
-            scheduleDockerStats(tools)
-            error = nil
         } catch {
             self.error = error.localizedDescription
         }
         hasLoaded = true
+    }
+
+    /// Heap samples, static details, process stats and alerts for the JVMs found by `scan()`.
+    private func sample() async {
+        let found = jvms
+        guard !found.isEmpty, let tools = try? await resolveTools() else { return }
+
+        // Heap samples (every round).
+        var samples: [String: HeapSample] = [:]
+        await withTaskGroup(of: (String, HeapSample?).self) { group in
+            for jvm in found {
+                group.addTask { (jvm.id, try? await tools.heapSample(jvm)) }
+            }
+            for await (id, value) in group {
+                if let value { samples[id] = value }
+            }
+        }
+
+        // Static details (once per JVM).
+        let missing = found.filter { details[$0.id] == nil && !detailsFailed.contains($0.id) }
+        var fetched: [String: JVMDetails] = [:]
+        var failed: [String] = []
+        if !missing.isEmpty {
+            await withTaskGroup(of: (String, JVMDetails?).self) { group in
+                for jvm in missing {
+                    group.addTask { (jvm.id, try? await tools.details(jvm)) }
+                }
+                for await (id, result) in group {
+                    if let result { fetched[id] = result } else { failed.append(id) }
+                }
+            }
+        }
+
+        // JVMs may have been closed while sampling: only keep data for those still listed.
+        let alive = Set(jvms.map(\.id))
+        for (id, value) in samples where alive.contains(id) {
+            history[id, default: []].append(value)
+            if history[id]!.count > maxSamples { history[id]!.removeFirst() }
+        }
+        for (id, detail) in fetched where alive.contains(id) { details[id] = detail }
+        detailsFailed.formUnion(failed.filter { alive.contains($0) })
+
+        let current = found.filter { alive.contains($0.id) }
+        recordProcessStats(for: current.filter { !$0.isDocker })
+        evaluateAlerts(for: current)
+        scheduleDeadlockCheck(for: current, tools: tools)
+        scheduleDockerStats(tools)
     }
 
     // MARK: - Docker
