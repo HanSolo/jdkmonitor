@@ -24,55 +24,79 @@ nonisolated private final class TimeoutFlag: @unchecked Sendable {
     var fired = false
 }
 
+nonisolated private final class DataBox: @unchecked Sendable {
+    var data = Data()
+}
+
 nonisolated enum Command {
     /// Runs an executable and returns stdout/stderr. Both pipes are drained
     /// concurrently so large outputs (thread dumps) cannot block the child.
     /// With a timeout the process is terminated and an error is thrown.
+    ///
+    /// The blocking work runs on Dispatch threads, not on Swift's cooperative pool: that pool
+    /// only has about one thread per CPU core, and a dozen waiting `jcmd` processes would
+    /// otherwise starve every other task in the app (including the JVM scan).
     static func run(_ executable: URL, _ arguments: [String], timeout: TimeInterval? = nil) async throws -> CommandResult {
-        try await Task.detached(priority: .utility) {
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = arguments
-            let out = Pipe()
-            let err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
-            try process.run()
-
-            let flag = TimeoutFlag()
-            let running = process
-            let watchdog = timeout.map { limit -> DispatchWorkItem in
-                let item = DispatchWorkItem {
-                    if running.isRunning {
-                        flag.fired = true
-                        running.terminate()
-                        // A process that ignores SIGTERM would keep the pipe reads (and the app) blocked.
-                        let pid = running.processIdentifier
-                        let killer = DispatchWorkItem {
-                            if running.isRunning { kill(pid, SIGKILL) }
-                        }
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: killer)
-                    }
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    continuation.resume(returning: try runBlocking(executable, arguments, timeout: timeout))
+                } catch {
+                    continuation.resume(throwing: error)
                 }
-                DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: item)
-                return item
             }
+        }
+    }
 
-            let errTask = Task.detached { err.fileHandleForReading.readDataToEndOfFile() }
-            let outData = out.fileHandleForReading.readDataToEndOfFile()
-            let errData = await errTask.value
-            process.waitUntilExit()
-            watchdog?.cancel()
+    private static func runBlocking(_ executable: URL, _ arguments: [String], timeout: TimeInterval?) throws -> CommandResult {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        try process.run()
 
-            if flag.fired, let timeout {
-                throw JVMBarError.failed("\(executable.lastPathComponent) did not answer within \(Int(timeout)) s.")
+        let flag = TimeoutFlag()
+        let running = process
+        let watchdog = timeout.map { limit -> DispatchWorkItem in
+            let item = DispatchWorkItem {
+                if running.isRunning {
+                    flag.fired = true
+                    running.terminate()
+                    // A process that ignores SIGTERM would keep the pipe reads (and the app) blocked.
+                    let pid = running.processIdentifier
+                    let killer = DispatchWorkItem {
+                        if running.isRunning { kill(pid, SIGKILL) }
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: killer)
+                }
             }
-            return CommandResult(
-                stdout: String(decoding: outData, as: UTF8.self),
-                stderr: String(decoding: errData, as: UTF8.self),
-                status: process.terminationStatus
-            )
-        }.value
+            DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: item)
+            return item
+        }
+
+        let errBox = DataBox()
+        let errDone = DispatchGroup()
+        errDone.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.data = err.fileHandleForReading.readDataToEndOfFile()
+            errDone.leave()
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        errDone.wait()
+        process.waitUntilExit()
+        watchdog?.cancel()
+
+        if flag.fired, let timeout {
+            throw JVMBarError.failed("\(executable.lastPathComponent) did not answer within \(Int(timeout)) s.")
+        }
+        return CommandResult(
+            stdout: String(decoding: outData, as: UTF8.self),
+            stderr: String(decoding: errBox.data, as: UTF8.self),
+            status: process.terminationStatus
+        )
     }
 }
 
@@ -209,7 +233,12 @@ nonisolated struct JDKTools: Sendable {
 
     func listLocalJVMs() async throws -> [JVMInfo] {
         let result = try await run("jcmd", ["-l"], at: .local, timeout: 10)
-        return Self.parseJcmdList(result.stdout, location: .local)
+        return Self.parseJcmdList(result.stdout, location: .local).filter { Self.isAlive($0.pid) }
+    }
+
+    /// Some JDKs keep listing a JVM after it exited (stale hsperfdata file), so verify the PID.
+    private static func isAlive(_ pid: Int32) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
     }
 
     /// `jstat -gc <pid>` -> header line + value line (values in KB).
